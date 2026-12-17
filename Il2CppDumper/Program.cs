@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -13,44 +13,80 @@ namespace Il2CppDumper
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--metadata-info")
+            {
+                if (args.Length != 2)
+                {
+                    ShowHelp();
+                    Environment.ExitCode = 2;
+                    return;
+                }
+                ReportMetadataHeader(args[1]);
+                return;
+            }
+            if (args.Length == 1 && (args[0] == "-h" || args[0] == "--help" ||
+                                     args[0] == "/?" || args[0] == "/h"))
+            {
+                ShowHelp();
+                return;
+            }
+
             config = JsonSerializer.Deserialize<Config>(File.ReadAllText(AppDomain.CurrentDomain.BaseDirectory + @"config.json"));
             string il2cppPath = null;
             string metadataPath = null;
             string outputDir = null;
 
-            if (args.Length == 1)
+            if (args.Length > 0 && args[0] == "--metadata")
             {
-                if (args[0] == "-h" || args[0] == "--help" || args[0] == "/?" || args[0] == "/h")
+                if ((args.Length != 3 && args.Length != 4) ||
+                    !File.Exists(args[2]) || (args.Length == 4 && !Directory.Exists(args[3])))
                 {
                     ShowHelp();
+                    Environment.ExitCode = 2;
                     return;
                 }
+                metadataPath = args[1];
+                il2cppPath = args[2];
+                if (args.Length == 4)
+                    outputDir = Path.GetFullPath(args[3]) + Path.DirectorySeparatorChar;
             }
-            if (args.Length > 3)
+            else if (args.Length > 3)
             {
                 ShowHelp();
+                Environment.ExitCode = 2;
                 return;
             }
-            if (args.Length > 1)
+            else if (args.Length > 1)
             {
-                foreach (var arg in args)
+                try
                 {
-                    if (File.Exists(arg))
+                    foreach (var arg in args)
                     {
-                        var file = File.ReadAllBytes(arg);
-                        if (BitConverter.ToUInt32(file, 0) == 0xFAB11BAF)
+                        if (File.Exists(arg))
                         {
-                            metadataPath = arg;
+                            var header = MetadataInput.ReadHeader(arg);
+                            if (header.Kind == MetadataHeaderKind.Htpx)
+                            {
+                                Console.Error.WriteLine(MetadataInput.HtpxDiagnostic);
+                                Environment.ExitCode = 2;
+                                return;
+                            }
+                            if (header.Kind == MetadataHeaderKind.Standard)
+                                metadataPath = arg;
+                            else
+                                il2cppPath = arg;
                         }
-                        else
+                        else if (Directory.Exists(arg))
                         {
-                            il2cppPath = arg;
+                            outputDir = Path.GetFullPath(arg) + Path.DirectorySeparatorChar;
                         }
                     }
-                    else if (Directory.Exists(arg))
-                    {
-                        outputDir = Path.GetFullPath(arg) + Path.DirectorySeparatorChar;
-                    }
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine(e.Message);
+                    Environment.ExitCode = 2;
+                    return;
                 }
             }
             outputDir ??= AppDomain.CurrentDomain.BaseDirectory;
@@ -88,23 +124,31 @@ namespace Il2CppDumper
             }
             if (metadataPath == null)
             {
-                Console.WriteLine($"ERROR: Metadata file not found or encrypted.");
+                Console.Error.WriteLine("ERROR: No standard metadata file detected. Use --metadata-info to inspect the header.");
+                Environment.ExitCode = 2;
             }
             else
             {
                 try
                 {
+                    if (!ValidateMetadataHeader(metadataPath))
+                        return;
                     if (Init(il2cppPath, metadataPath, out var metadata, out var il2Cpp))
                     {
                         Dump(metadata, il2Cpp, outputDir);
                     }
+                    else
+                    {
+                        Environment.ExitCode = 1;
+                    }
                 }
                 catch (Exception e)
                 {
-                    Console.WriteLine(e);
+                    Console.Error.WriteLine(e);
+                    Environment.ExitCode = 1;
                 }
             }
-            if (config.RequireAnyKey)
+            if (config.RequireAnyKey && args.Length == 0)
             {
                 Console.WriteLine("Press any key to exit...");
                 Console.ReadKey(true);
@@ -113,7 +157,41 @@ namespace Il2CppDumper
 
         static void ShowHelp()
         {
-            Console.WriteLine($"usage: {AppDomain.CurrentDomain.FriendlyName} <executable-file> <global-metadata> <output-directory>");
+            var app = AppDomain.CurrentDomain.FriendlyName;
+            Console.WriteLine($"usage: {app} <executable-file> <global-metadata> <output-directory>");
+            Console.WriteLine($"       {app} --metadata <standard-metadata-file> <executable-file> [existing-output-directory]");
+            Console.WriteLine($"       {app} --metadata-info <metadata-file>");
+        }
+
+        private static bool ValidateMetadataHeader(string path)
+        {
+            try
+            {
+                MetadataInput.RequireSupportedHeader(path);
+                return true;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                                      e is InvalidDataException || e is NotSupportedException)
+            {
+                Console.Error.WriteLine(e.Message);
+                Environment.ExitCode = 2;
+                return false;
+            }
+        }
+
+        private static void ReportMetadataHeader(string path)
+        {
+            try
+            {
+                var version = MetadataInput.RequireSupportedHeader(path);
+                Console.WriteLine($"Standard IL2CPP metadata header, version {version}. Header only; tables and binary pairing not verified.");
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException ||
+                                      e is InvalidDataException || e is NotSupportedException)
+            {
+                Console.Error.WriteLine(e.Message);
+                Environment.ExitCode = 2;
+            }
         }
 
         private static bool Init(string il2cppPath, string metadataPath, out Metadata metadata, out Il2Cpp il2Cpp)

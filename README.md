@@ -120,3 +120,13 @@ If you have a rooted Android phone, you can try my other project [Zygisk-Il2CppD
 ## Credits
 
 - Jumboperson - [Il2CppDumper](https://github.com/Jumboperson/Il2CppDumper)
+
+### Metadata input diagnostics
+
+* `Il2CppDumper --metadata-info <metadata-file>` inspects only the header. A successful result does not validate the metadata tables or prove that the native binary matches.
+* `Il2CppDumper --metadata <standard-metadata-file> <executable-file> [existing-output-directory]` explicitly selects a standard metadata export from the **same build** as the binary. Existing positional input remains supported.
+* Files starting with `HTPX` are reported as unsupported, not assumed to be encrypted. This does not decode the container or alter the input file.
+* This change does not reconstruct native C# method bodies.
+
+Run the synthetic CLI tests against a built executable:
+`python3 tests/metadata_cli.py dotnet /path/to/Il2CppDumper.dll`.
